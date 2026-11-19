@@ -22,6 +22,28 @@ The authenticated `GET /api/wallet/transactions?page=1&type=all` endpoint return
 
 The authenticated `GET /api/portfolio` endpoint summarizes a user's current wallet balance, active Core savings plans, and balances saved toward user-created savings goals. Savings-goal balances are included in the portfolio total and reported separately from the available wallet balance. The endpoint reports current account allocation and accrued yield only; historical performance and securities holdings are not represented because those products and market-data feeds are not integrated.
 
+## Request security and validation
+
+Helmet adds security headers to API responses. Cross-origin resource loading remains enabled for authenticated images used by the web and mobile clients; CORS continues to restrict browser origins. HSTS is enabled only in production.
+
+Zod checks request shapes for signup/login, password changes, linked banks, deposits, withdrawals, and Core savings before controller work. Existing controller checks still enforce business rules such as balance, withdrawal limits, Paystack account-holder matching, and product availability. Registration is limited to 10 attempts per IP per hour. Unsuccessful login attempts are limited to 10 per IP per 15 minutes; successful logins do not count.
+
+Production trusts one reverse-proxy hop for client IP resolution. Rate limits use an in-memory store and are per backend process; use a shared store if the service is scaled to multiple instances and needs consistent limits.
+
+## Read-only staging concurrency test
+
+`node scripts/loadTestWalletReads.js` logs into one pre-existing staging test account and concurrently sends only authenticated `GET /api/wallet` requests. It does not register accounts, create wallets, write transactions, change balances, or log out. It adds no application documents to MongoDB, but it does create real read/query load, so only run it against an authorized staging service.
+
+Create a local JSON file outside the repository containing one dedicated staging account:
+
+```json
+{ "email": "load-test@example.invalid", "password": "test-only-password" }
+```
+
+Set `LOAD_TEST_BASE_URL` to the staging origin, `LOAD_TEST_CONFIRM_HOST` to its exact hostname, `LOAD_TEST_CONFIRMATION` to `I_OWN_THIS_STAGING_SERVICE`, and `LOAD_TEST_USER_FILE` to the JSON file path. `LOAD_TEST_CONCURRENCY` accepts an integer from 1 to 1,000 and defaults to 10. The script refuses known production hosts, requires HTTPS for non-local targets, and never prints credentials or response bodies.
+
+This tests a burst of reads for one signed-in account; it does not simulate 1,000 distinct users, write-heavy transactions, or sustained traffic. Start small and review Render and Atlas CPU, memory, connection, query-latency, and error metrics before increasing concurrency. Do not run financial-write load tests against production.
+
 ## Core savings operations
 
 Core Target (12% annual customer yield, 30–60 days) and Core Lock (15%, 90–365 days) are implemented as authenticated investment plans. Amounts are posted in integer kobo and plan creation, wallet debits, and ledger postings use MongoDB transactions. Starting a plan requires a verified user account, sufficient wallet balance, and a UUID v4 idempotency key. `isKycVerified` defaults to `false`; do not set it from a client request. The backend does not collect or store BVNs. Connect a compliant identity-verification provider before enabling customer onboarding.

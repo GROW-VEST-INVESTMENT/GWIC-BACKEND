@@ -1,5 +1,7 @@
 const express = require('express');
 const cors = require('cors');
+const helmet = require('helmet');
+const { rateLimit } = require('express-rate-limit');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const mongoose = require('mongoose');
@@ -27,9 +29,18 @@ const ensureConnectCommunicationIndexes = require('./services/connectCommunicati
 const ensureConnectIdCardIndexes = require('./services/connectIdCardIndexes');
 const ensureNameChangeIndexes = require('./services/ensureNameChangeIndexes');
 const { handlePaystackWebhook } = require('./controllers/walletController');
+const validateBody = require('./middleware/validateBody');
+const { loginBody, registrationBody } = require('./validation/requestSchemas');
 
 const app = express();
 const PORT = process.env.PORT || 5000;
+if (process.env.NODE_ENV === 'production') {
+  app.set('trust proxy', 1);
+}
+app.use(helmet({
+  crossOriginResourcePolicy: { policy: 'cross-origin' },
+  strictTransportSecurity: process.env.NODE_ENV === 'production' ? undefined : false,
+}));
 const getSessionToken = (req) => req.headers.cookie?.split(';').map((part) => part.trim())
   .find((part) => part.startsWith('gwic_session='))?.slice('gwic_session='.length);
 const allowedOrigins = [
@@ -58,6 +69,22 @@ const allowedOrigins = [
 ]
   .filter(Boolean)
   .map((origin) => origin.trim());
+
+const registrationLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  limit: 10,
+  standardHeaders: 'draft-8',
+  legacyHeaders: false,
+  message: { message: 'Too many registration attempts. Please try again later.' },
+});
+const loginFailureLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 10,
+  skipSuccessfulRequests: true,
+  standardHeaders: 'draft-8',
+  legacyHeaders: false,
+  message: { message: 'Too many unsuccessful sign-in attempts. Please try again in 15 minutes.' },
+});
 
 app.use(cors({
   credentials: true,
@@ -100,7 +127,10 @@ app.get('/api/health', async (req, res) => {
   }
 });
 
-app.post('/api/auth/register', async (req, res, next) => {
+app.post('/api/auth/register', registrationLimiter, validateBody(
+  registrationBody,
+  'Please check your details and try again.',
+), async (req, res, next) => {
   const { name, email, phone = '', goal, product, password, promoCode = '' } = req.body || {};
 
   if (
@@ -196,7 +226,10 @@ app.post('/api/auth/register', async (req, res, next) => {
   }
 });
 
-app.post('/api/auth/login', async (req, res, next) => {
+app.post('/api/auth/login', loginFailureLimiter, validateBody(
+  loginBody,
+  'Please enter a valid email and password.',
+), async (req, res, next) => {
   const { email, password } = req.body || {};
   if (
     typeof email !== 'string'

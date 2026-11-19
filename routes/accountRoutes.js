@@ -2,6 +2,8 @@ const express = require('express');
 const multer = require('multer');
 const requireAuth = require('../middleware/requireAuth');
 const requireTransactionAccess = require('../middleware/requireTransactionAccess');
+const validateBody = require('../middleware/validateBody');
+const { changePasswordBody, linkBankBody } = require('../validation/requestSchemas');
 const {
   getProfile,
   updateProfile,
@@ -52,7 +54,10 @@ router.get('/name-change', getNameChangeRequest);
 router.post('/name-change', createNameChangeRequest);
 router.post('/profile/photo', receiveProfilePhoto, uploadAccountPhoto);
 router.delete('/profile/photo', removeAccountPhoto);
-router.patch('/password', changePassword);
+router.patch('/password', validateBody(
+  changePasswordBody,
+  'Enter your current password and a new password of at least 8 characters.',
+), changePassword);
 router.get('/preferences', getPreferences);
 router.patch('/preferences', updatePreferences);
 router.get('/notifications', getNotificationPreferences);
@@ -60,7 +65,10 @@ router.patch('/notifications', updateNotificationPreferences);
 router.get('/verification', getVerificationStatus);
 router.post('/verification', createVerificationRequest);
 router.get('/banks', getLinkedBanks);
-router.post('/banks', requireTransactionAccess, createLinkedBank);
+router.post('/banks', requireTransactionAccess, validateBody(
+  linkBankBody,
+  'Enter a valid 10-digit account number, bank, and password to confirm linking.',
+), createLinkedBank);
 router.patch('/banks/:bankId/default', requireTransactionAccess, setDefaultBank);
 router.delete('/banks/:bankId', requireTransactionAccess, deleteLinkedBank);
 router.get('/support', listSupportRequests);
