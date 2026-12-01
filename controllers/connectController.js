@@ -15,6 +15,7 @@ const Notification = require('../models/Notification');
 const User = require('../models/User');
 const WalletTransaction = require('../models/WalletTransaction');
 const { paystackRequest } = require('../services/paystack');
+const { isEmailAuthEnabled } = require('../services/transactionalEmail');
 const {
   getProfilePhotoUrl,
   isConfigured: isProfilePhotoConfigured,
@@ -175,6 +176,8 @@ const getMyConnectSummary = asyncHandler(async (req, res) => {
     profile: {
       name: req.user.name,
       email: req.user.email,
+      emailVerified: req.user.emailVerified === true,
+      emailVerificationEnabled: isEmailAuthEnabled(),
       phone: req.user.phone || '',
       photoUrl: user ? getProfilePhotoUrl(user.profilePhotoPublicId, user.profilePhotoVersion) : null,
       photoUploadAvailable: isProfilePhotoConfigured(),

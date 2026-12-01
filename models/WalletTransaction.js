@@ -28,6 +28,8 @@ const walletTransactionSchema = new mongoose.Schema(
     accountLast4: { type: String, default: null },
     failureReason: { type: String, default: null },
     refundedAt: { type: Date, default: null },
+    reconciliationAttemptedAt: { type: Date, default: null },
+    reconciliationAttempts: { type: Number, default: 0, min: 0 },
     tierAtInitiation: { type: Number, enum: [0, 1, 2, 3], default: null },
     reviewReason: { type: String, default: null, maxlength: 500 },
     reviewDecision: { type: String, enum: [null, 'release', 'refund_requested'], default: null },

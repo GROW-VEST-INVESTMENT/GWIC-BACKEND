@@ -76,15 +76,27 @@ const liquidateCoreSavingsBody = z.object({
   idempotencyKey: uuidV4,
 });
 
+const emailAddressBody = z.object({ email });
+const tokenBody = z.object({ token: z.string().regex(/^[0-9a-f]{64}$/i) });
+const passwordResetBody = tokenBody.extend({ newPassword: password.min(8) });
+const emailChangeBody = z.object({
+  email,
+  currentPassword: password.min(1),
+});
+
 module.exports = {
   changePasswordBody,
   coreSavingsPlanBody,
   depositBody,
+  emailAddressBody,
+  emailChangeBody,
   linkBankBody,
   liquidateCoreSavingsBody,
   loginBody,
+  passwordResetBody,
   registrationBody,
   resolveWithdrawalBody,
+  tokenBody,
   verifyDepositBody,
   withdrawalBody,
 };

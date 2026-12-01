@@ -15,6 +15,7 @@ const {
   uploadProfilePhoto,
 } = require('../services/profilePhotoStorage');
 const { normalizeAccountName } = require('./walletController');
+const { isEmailAuthEnabled, sendAccountNotificationEmail } = require('../services/transactionalEmail');
 const {
   getTierLevel,
   getTierPolicy,
@@ -73,6 +74,8 @@ function serializeProfile(user) {
     id: user.id,
     name: user.name,
     email: user.email,
+    emailVerified: user.emailVerified === true,
+    emailVerificationEnabled: isEmailAuthEnabled(),
     phone: user.phone || '',
     isKycVerified: user.isKycVerified,
     createdAt: user.createdAt,
@@ -84,7 +87,7 @@ function serializeProfile(user) {
 async function getProfile(req, res, next) {
   try {
     const user = await User.findById(req.user.id)
-      .select('name email phone isKycVerified createdAt +profilePhotoPublicId +profilePhotoVersion');
+      .select('name email emailVerified phone isKycVerified createdAt +profilePhotoPublicId +profilePhotoVersion');
     if (!user) return sendError(res, 404, 'Account not found.');
     return res.json({ profile: serializeProfile(user) });
   } catch (error) {
@@ -120,7 +123,7 @@ async function updateProfile(req, res, next) {
       req.user.id,
       { $set: updates },
       { new: true, runValidators: true },
-    ).select('name email phone isKycVerified createdAt +profilePhotoPublicId +profilePhotoVersion');
+    ).select('name email emailVerified phone isKycVerified createdAt +profilePhotoPublicId +profilePhotoVersion');
     if (!user) return sendError(res, 404, 'Account not found.');
     return res.json({
       message: 'Your profile has been updated.',
@@ -386,6 +389,14 @@ async function changePassword(req, res, next) {
     user.passwordHash = newPassword;
     user.sessionVersion += 1;
     await user.save();
+    if (isEmailAuthEnabled()) {
+      sendAccountNotificationEmail(user, {
+        event: 'password_changed',
+        subject: 'Your Kalma Capital password was changed',
+        text: `Hello ${user.name},\n\nThe password for your Kalma Capital account was changed. If you did not make this change, contact support immediately.`,
+        idempotencyKey: `password-changed/${user.id}/${user.sessionVersion}`,
+      });
+    }
     res.clearCookie('gwic_session', {
       httpOnly: true,
       secure: process.env.NODE_ENV === 'production',

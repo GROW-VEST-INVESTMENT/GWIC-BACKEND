@@ -8,6 +8,7 @@ const mongoose = require('mongoose');
 require('dotenv').config();
 
 const User = require('./models/User');
+const EmailActionToken = require('./models/EmailActionToken');
 const ConnectPartner = require('./models/ConnectPartner');
 const ConnectReferral = require('./models/ConnectReferral');
 const adminRoutes = require('./routes/adminRoutes');
@@ -23,6 +24,9 @@ const notificationsRoutes = require('./routes/notificationsRoutes');
 const connectRoutes = require('./routes/connectRoutes');
 const connectAdminRoutes = require('./routes/connectAdminRoutes');
 const { startCoreSavingsScheduler } = require('./services/coreSavingsScheduler');
+const { startDepositReconciliationScheduler } = require('./services/depositReconciliationScheduler');
+const WalletTransaction = require('./models/WalletTransaction');
+const ConnectPayout = require('./models/ConnectPayout');
 const { createRegistrationCommission } = require('./services/connectCommissions');
 const ensureConnectApplicationIndexes = require('./services/connectApplicationIndexes');
 const ensureConnectCommunicationIndexes = require('./services/connectCommunicationIndexes');
@@ -31,6 +35,12 @@ const ensureNameChangeIndexes = require('./services/ensureNameChangeIndexes');
 const { handlePaystackWebhook } = require('./controllers/walletController');
 const validateBody = require('./middleware/validateBody');
 const { loginBody, registrationBody } = require('./validation/requestSchemas');
+const emailAuthRoutes = require('./routes/emailAuthRoutes');
+const {
+  issueEmailActionToken,
+  isEmailAuthEnabled,
+  validateEmailAuthConfiguration,
+} = require('./services/transactionalEmail');
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -104,6 +114,7 @@ app.use('/api/portfolio', portfolioRoutes);
 app.use('/api/notifications', notificationsRoutes);
 app.use('/api/connect', connectRoutes);
 app.use('/api/admin/connect', connectAdminRoutes);
+app.use('/api/auth/email', emailAuthRoutes);
 app.use('/api/admin', adminRoutes);
 
 app.get('/', (req, res) => {
@@ -214,6 +225,25 @@ app.post('/api/auth/register', registrationLimiter, validateBody(
         await session.endSession();
       }
     }
+    if (isEmailAuthEnabled()) {
+      try {
+        await issueEmailActionToken(user, 'verify_email');
+        return res.status(201).json({
+          message: 'Your account has been created. Check your email to verify your address.',
+          emailVerificationRequired: true,
+          verificationEmailSent: true,
+          promoCodeLinked: Boolean(normalizedPromoCode),
+        });
+      } catch (emailError) {
+        console.error('Email verification message could not be sent after registration:', emailError.message);
+        return res.status(201).json({
+          message: 'Your account was created, but the verification email could not be sent. Use the resend option to try again.',
+          emailVerificationRequired: true,
+          verificationEmailSent: false,
+          promoCodeLinked: Boolean(normalizedPromoCode),
+        });
+      }
+    }
     return res.status(201).json({
       message: 'Your account has been created.',
       promoCodeLinked: Boolean(normalizedPromoCode),
@@ -278,6 +308,8 @@ app.post('/api/auth/login', loginFailureLimiter, validateBody(
         id: user.id,
         name: user.name,
         email: user.email,
+        emailVerified: user.emailVerified === true,
+        emailVerificationEnabled: isEmailAuthEnabled(),
         role: user.role || 'user',
         status: user.status || 'active',
       },
@@ -293,6 +325,8 @@ app.get('/api/auth/me', requireAuth, (req, res) => {
       id: req.user.id,
       name: req.user.name,
       email: req.user.email,
+      emailVerified: req.user.emailVerified === true,
+      emailVerificationEnabled: isEmailAuthEnabled(),
       role: req.user.role || 'user',
       status: req.user.status || 'active',
     },
@@ -351,15 +385,20 @@ async function startServer() {
   if (!process.env.JWT_SECRET || process.env.JWT_SECRET.length < 32) {
     throw new Error('JWT_SECRET must be configured with at least 32 characters.');
   }
+  validateEmailAuthConfiguration();
 
   await mongoose.connect(process.env.MONGODB_URI, { serverSelectionTimeoutMS: 10000 });
   console.log('MongoDB connected.');
+  await WalletTransaction.createIndexes();
+  await ConnectPayout.createIndexes();
+  await EmailActionToken.createIndexes();
   await ensureConnectApplicationIndexes();
   await ensureConnectCommunicationIndexes();
   await ensureConnectIdCardIndexes();
   await ensureNameChangeIndexes();
   await ensureDefaultAdminUser();
   startCoreSavingsScheduler();
+  startDepositReconciliationScheduler();
   return app.listen(PORT, () => {
     console.log(`Server running on port ${PORT}`);
   });

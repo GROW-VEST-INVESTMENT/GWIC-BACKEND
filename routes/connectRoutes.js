@@ -1,5 +1,6 @@
 const express = require('express');
 const requireAuth = require('../middleware/requireAuth');
+const requireVerifiedEmail = require('../middleware/requireVerifiedEmail');
 const requireConnectOrigin = require('../middleware/requireConnectOrigin');
 const { applicationDocumentUpload } = require('../services/connectApplicationDocuments');
 const { privateImageUpload } = require('../services/connectPrivateImages');
@@ -60,6 +61,6 @@ router.get('/referrals', listMyReferrals);
 router.get('/commissions', listMyCommissions);
 router.get('/payouts', listMyPayouts);
 router.post('/applications', requireAppOrigin, createApplication);
-router.post('/payouts', requireAppOrigin, createPayoutRequest);
+router.post('/payouts', requireAppOrigin, requireVerifiedEmail, createPayoutRequest);
 
 module.exports = router;

@@ -1,14 +1,20 @@
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
+const mongoose = require('mongoose');
 const { after, test } = require('node:test');
 const {
   createWithdrawal,
   getWalletTransactions,
+  handlePaystackWebhook,
   normalizeAccountName,
+  refundWithdrawal,
   resolveWithdrawalAccount,
+  verifyAndCreditDeposit,
 } = require('../controllers/walletController');
 const { getPaystackSecret, paystackRequest, verifyWebhookSignature } = require('../services/paystack');
 const WalletTransaction = require('../models/WalletTransaction');
+const Wallet = require('../models/Wallet');
+const LedgerEntry = require('../models/LedgerEntry');
 
 const previousPaystackKey = process.env.PAYSTACK_SECRET_KEY;
 process.env.PAYSTACK_SECRET_KEY = 'sk_test_webhook-test-secret';
@@ -206,6 +212,189 @@ test('an idempotent withdrawal retry returns the existing request without anothe
   assert.equal(status, 202);
   assert.equal(responseBody.reference, 'GWIC_WD_existing');
   assert.equal(responseBody.status, 'processing');
+});
+
+test('a late transfer.failed event cannot refund a withdrawal already marked successful', async () => {
+  const originals = [
+    [mongoose, 'startSession', mongoose.startSession],
+    [WalletTransaction, 'findById', WalletTransaction.findById],
+    [Wallet, 'findOne', Wallet.findOne],
+    [LedgerEntry, 'exists', LedgerEntry.exists],
+    [LedgerEntry, 'insertMany', LedgerEntry.insertMany],
+  ];
+  let walletLookups = 0;
+  const current = {
+    status: 'successful',
+    refundedAt: null,
+    amountKobo: 25000,
+    userId: 'user-1',
+  };
+  mongoose.startSession = async () => ({
+    withTransaction: async (callback) => callback(),
+    endSession: async () => {},
+  });
+  WalletTransaction.findById = () => ({ session: async () => current });
+  Wallet.findOne = () => {
+    walletLookups += 1;
+    return { session: async () => ({ balanceKobo: 0, save: async () => {} }) };
+  };
+  LedgerEntry.exists = () => ({ session: async () => null });
+  LedgerEntry.insertMany = async () => {};
+  try {
+    await refundWithdrawal(
+      { _id: 'withdrawal-1' },
+      'failed',
+      'Paystack could not complete the transfer.',
+      ['processing', 'requires_approval'],
+    );
+  } finally {
+    originals.forEach(([target, key, value]) => { target[key] = value; });
+  }
+
+  assert.equal(walletLookups, 0);
+  assert.equal(current.refundedAt, null);
+});
+
+test('a confirmed transfer reversal refunds a previously successful withdrawal only once', async () => {
+  const originals = [
+    [mongoose, 'startSession', mongoose.startSession],
+    [WalletTransaction, 'findById', WalletTransaction.findById],
+    [Wallet, 'findOne', Wallet.findOne],
+    [LedgerEntry, 'exists', LedgerEntry.exists],
+    [LedgerEntry, 'insertMany', LedgerEntry.insertMany],
+  ];
+  const wallet = { balanceKobo: 1000, save: async () => {} };
+  const current = {
+    status: 'successful',
+    refundedAt: null,
+    amountKobo: 25000,
+    userId: 'user-1',
+    save: async () => {},
+  };
+  let walletLookups = 0;
+  let journalEntries = 0;
+  mongoose.startSession = async () => ({
+    withTransaction: async (callback) => callback(),
+    endSession: async () => {},
+  });
+  WalletTransaction.findById = () => ({ session: async () => current });
+  Wallet.findOne = () => {
+    walletLookups += 1;
+    return { session: async () => wallet };
+  };
+  LedgerEntry.exists = () => ({ session: async () => null });
+  LedgerEntry.insertMany = async (entries) => { journalEntries += entries.length; };
+  try {
+    const reversalStatuses = ['processing', 'requires_approval', 'successful'];
+    await refundWithdrawal(
+      { _id: 'withdrawal-2' },
+      'reversed',
+      'Paystack reversed the completed transfer.',
+      reversalStatuses,
+    );
+    await refundWithdrawal(
+      { _id: 'withdrawal-2' },
+      'reversed',
+      'Paystack reversed the completed transfer.',
+      reversalStatuses,
+    );
+  } finally {
+    originals.forEach(([target, key, value]) => { target[key] = value; });
+  }
+
+  assert.equal(wallet.balanceKobo, 26000);
+  assert.equal(walletLookups, 1);
+  assert.equal(journalEntries, 2);
+  assert.equal(current.status, 'reversed');
+  assert.ok(current.refundedAt instanceof Date);
+});
+
+test('deposit reconciliation marks only provider-confirmed failures and leaves processing deposits pending', async () => {
+  const originalFetch = global.fetch;
+  const originalUpdateOne = WalletTransaction.updateOne;
+  let providerStatus = 'failed';
+  const updates = [];
+  global.fetch = async () => new Response(JSON.stringify({
+    status: true,
+    data: {
+      status: providerStatus,
+      reference: 'GWIC_DEP_reconcile',
+      amount: 10000,
+      currency: 'NGN',
+    },
+  }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  WalletTransaction.updateOne = async (filter, update) => {
+    updates.push({ filter, update });
+    return { modifiedCount: 1 };
+  };
+  try {
+    const transaction = {
+      _id: 'deposit-reconcile-1',
+      reference: 'GWIC_DEP_reconcile',
+      amountKobo: 10000,
+    };
+    assert.equal(await verifyAndCreditDeposit(transaction), 'failed');
+    assert.equal(updates[0].filter.status, 'pending');
+    assert.equal(updates[0].update.$set.status, 'failed');
+
+    providerStatus = 'processing';
+    assert.equal(await verifyAndCreditDeposit(transaction), 'pending');
+    assert.equal(updates.length, 1);
+  } finally {
+    global.fetch = originalFetch;
+    WalletTransaction.updateOne = originalUpdateOne;
+  }
+});
+
+test('a signed charge.failed webhook verifies the deposit and records the confirmed failure', async () => {
+  const originalFetch = global.fetch;
+  const originalFindOne = WalletTransaction.findOne;
+  const originalUpdateOne = WalletTransaction.updateOne;
+  const rawBody = Buffer.from(JSON.stringify({
+    event: 'charge.failed',
+    data: { reference: 'GWIC_DEP_webhook-failed' },
+  }));
+  const signature = crypto
+    .createHmac('sha512', process.env.PAYSTACK_SECRET_KEY)
+    .update(rawBody)
+    .digest('hex');
+  let update;
+  global.fetch = async () => new Response(JSON.stringify({
+    status: true,
+    data: {
+      status: 'failed',
+      reference: 'GWIC_DEP_webhook-failed',
+      amount: 10000,
+      currency: 'NGN',
+    },
+  }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  WalletTransaction.findOne = async () => ({
+    _id: 'deposit-webhook-failed',
+    reference: 'GWIC_DEP_webhook-failed',
+    amountKobo: 10000,
+  });
+  WalletTransaction.updateOne = async (filter, changes) => {
+    update = { filter, changes };
+    return { modifiedCount: 1 };
+  };
+  let responseStatus;
+  try {
+    await handlePaystackWebhook(
+      { headers: { 'x-paystack-signature': signature }, body: rawBody },
+      { sendStatus(value) { responseStatus = value; return this; } },
+    );
+  } finally {
+    global.fetch = originalFetch;
+    WalletTransaction.findOne = originalFindOne;
+    WalletTransaction.updateOne = originalUpdateOne;
+  }
+
+  assert.equal(responseStatus, 200);
+  assert.deepEqual(update.filter, {
+    _id: 'deposit-webhook-failed',
+    status: 'pending',
+  });
+  assert.equal(update.changes.$set.status, 'failed');
 });
 
 test('bank verification returns only the masked account details for review', async () => {

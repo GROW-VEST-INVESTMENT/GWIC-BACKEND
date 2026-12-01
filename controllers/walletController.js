@@ -11,6 +11,7 @@ const {
 } = require('../services/connectPayoutTransfers');
 const { paystackRequest, verifyWebhookSignature } = require('../services/paystack');
 const { createJournal } = require('../services/coreSavings');
+const { sendAccountNotificationEmail } = require('../services/transactionalEmail');
 const { getOrCreateWallet } = require('../services/wallet');
 const {
   awardVerifiedReferralMilestones,
@@ -65,6 +66,7 @@ function normalizeAccountName(value) {
 }
 
 async function creditVerifiedDeposit(transaction) {
+  let depositEmail = null;
   const session = await mongoose.startSession();
   try {
     await session.withTransaction(async () => {
@@ -92,18 +94,36 @@ async function creditVerifiedDeposit(transaction) {
       if (releaseReview) current.reviewDecision = 'release';
       await current.save({ session });
       await awardVerifiedReferralMilestones(current.userId, session);
+      depositEmail = {
+        userId: current.userId,
+        amountKobo: current.amountKobo,
+        reference: current.reference,
+      };
     });
   } finally {
     await session.endSession();
   }
+  if (depositEmail) {
+    const user = await User.findById(depositEmail.userId).select('name email notificationPreferences');
+    if (user) {
+      const amount = (depositEmail.amountKobo / 100).toLocaleString('en-NG');
+      sendAccountNotificationEmail(user, {
+        preference: 'emailAccountUpdates',
+        event: 'deposit_confirmed',
+        subject: 'Your Kalma Capital deposit is confirmed',
+        text: `Hello ${user.name},\n\nYour wallet deposit of ₦${amount} has been confirmed and credited to your wallet.`,
+        idempotencyKey: `deposit-confirmed/${depositEmail.reference}`,
+      });
+    }
+  }
 }
 
-async function refundWithdrawal(transaction, status, reason = null) {
+async function refundWithdrawal(transaction, status, reason = null, allowedSourceStatuses = ['processing', 'requires_approval']) {
   const session = await mongoose.startSession();
   try {
     await session.withTransaction(async () => {
       const current = await WalletTransaction.findById(transaction._id).session(session);
-      if (!current || current.refundedAt || !['processing', 'requires_approval', 'successful'].includes(current.status)) return;
+      if (!current || current.refundedAt || !allowedSourceStatuses.includes(current.status)) return;
       const wallet = await getOrCreateWallet(current.userId, session);
       wallet.balanceKobo += current.amountKobo;
       await wallet.save({ session });
@@ -154,6 +174,10 @@ async function verifyAndCreditDeposit(transaction) {
         { _id: transaction._id, status: 'pending' },
         { $set: { status: 'failed', failureReason: 'Payment was not successful.' } },
       );
+      return 'failed';
+    }
+    if (['pending', 'processing', 'ongoing', 'queued'].includes(verified.status)) {
+      return 'pending';
     }
     const error = new Error('Paystack could not confirm this deposit.');
     error.status = 409;
@@ -431,6 +455,12 @@ async function verifyDeposit(req, res, next) {
     if (transaction.status !== 'pending') return res.status(409).json({ message: 'This deposit is no longer pending.' });
 
     const status = await verifyAndCreditDeposit(transaction);
+    if (status === 'failed') {
+      return res.status(409).json({ status, message: 'Paystack confirmed that this payment was not successful.' });
+    }
+    if (status === 'pending') {
+      return res.status(202).json({ status, message: 'Paystack is still processing this deposit. Check again shortly.' });
+    }
     if (status === 'requires_approval') {
       return res.status(202).json({
         status,
@@ -874,7 +904,7 @@ async function handlePaystackWebhook(req, res) {
 
   try {
     const reference = event.data?.reference;
-    if (event.event === 'charge.success' && typeof reference === 'string') {
+    if (['charge.success', 'charge.failed'].includes(event.event) && typeof reference === 'string') {
       const transaction = await WalletTransaction.findOne({ reference, type: 'deposit', status: 'pending' });
       if (transaction) await verifyAndCreditDeposit(transaction);
     }
@@ -919,11 +949,18 @@ async function handlePaystackWebhook(req, res) {
             { _id: transaction._id, status: { $in: ['processing', 'requires_approval'] } },
             { $set: { status: 'successful' } },
           );
+        } else if (event.event === 'transfer.failed') {
+          await refundWithdrawal(
+            transaction,
+            'failed',
+            'Paystack could not complete the transfer.',
+          );
         } else {
           await refundWithdrawal(
             transaction,
-            event.event === 'transfer.reversed' ? 'reversed' : 'failed',
-            'Paystack could not complete the transfer.',
+            'reversed',
+            'Paystack reversed the completed transfer.',
+            ['processing', 'requires_approval', 'successful'],
           );
         }
       }
@@ -942,6 +979,7 @@ module.exports = {
   initializeDeposit,
   verifyDeposit,
   verifyAndCreditDeposit,
+  refundWithdrawal,
   resolveWithdrawalAccount,
   createWithdrawal,
   listDepositReviews,

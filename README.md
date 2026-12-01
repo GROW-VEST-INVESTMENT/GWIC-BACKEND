@@ -12,9 +12,15 @@ Configure this webhook URL in the Paystack dashboard:
 https://gwic-backend.onrender.com/api/paystack/webhook
 ```
 
-The endpoint verifies Paystack's HMAC signature and handles `charge.success`, `transfer.success`, `transfer.failed`, and `transfer.reversed` events. Keep it publicly reachable over HTTPS.
+The endpoint verifies Paystack's HMAC signature against the raw request body and handles `charge.success`, `charge.failed`, `transfer.success`, `transfer.failed`, `transfer.reversed`, `refund.processed`, and `refund.failed` events. Keep it publicly reachable over HTTPS.
 
-Deposits are limited to ₦100–₦1,000,000 per transaction. Wallet funds are credited only after the backend verifies a successful Paystack transaction. Withdrawals require at least ₦100, sufficient confirmed wallet funds, and a resolved Nigerian bank account whose holder name matches the user's profile name (case, spaces, and punctuation ignored). Withdrawals are sent from the business Paystack balance; failed or reversed transfers are returned to the wallet.
+Deposits are limited to ₦100–₦1,000,000 per transaction. Wallet funds are credited only after the backend verifies a successful Paystack transaction and matches its reference, amount, and currency. Pending deposits older than five minutes are reconciled by a background sweep every five minutes, at most 25 per run. It verifies with Paystack before changing a deposit; confirmed success is credited once, confirmed failure is marked failed, and pending or uncertain provider outcomes remain pending for a later retry. The per-transaction reconciliation claim prevents multiple backend instances from checking the same record at once. Webhook delivery and customer return-page verification use the same guarded credit path.
+
+Wallet deposit and withdrawal references are generated from UUIDs and enforced unique in MongoDB. Wallet withdrawals also require a unique idempotency key, so retrying the same confirmation cannot initiate another transfer. A `transfer.failed` notification only refunds a still-processing or approval-held withdrawal; `transfer.reversed` may also refund a previously successful transfer. The refund, wallet balance update, ledger posting, and transaction status change are committed together and guarded against repeat delivery.
+
+Withdrawals require at least ₦100, sufficient confirmed wallet funds, and a resolved Nigerian bank account whose holder name matches the user's profile name (case, spaces, and punctuation ignored). Withdrawals are sent from the business Paystack balance. If Paystack's transfer outcome is uncertain, funds remain reserved pending reconciliation rather than being released without confirmation.
+
+At startup, the backend ensures the unique indexes declared for wallet transactions and Connect payouts exist. Startup will fail rather than run without those indexes; resolve any pre-existing duplicate references before deploying if index creation reports a conflict.
 
 Paystack can require approval for transfers depending on the account's transfer security settings. In that case, the withdrawal remains reserved and pending until Paystack reports a final transfer event.
 
@@ -117,3 +123,18 @@ Connect opportunity routes are mounted under `/api/connect`; staff operations us
 Application messages use authenticated HTTPS requests, not Socket.IO. Messages are limited to 2,000 characters, history is returned in chronological order for the most recent page (up to 100 messages) and read state is tracked per recipient. Staff replies create an applicant notification and an audit entry; applicant replies increment the staff inbox's unread count. Opportunity reactions are limited to `interested`, `love`, `exciting`, and `applause`; users can change or remove their reaction. No comments are supported.
 
 Startup ensures unique-per-user reaction and application-message indexes after MongoDB connects. As with other transaction-backed Connect workflows, the production MongoDB deployment must support transactions (a replica set).
+
+## Email verification and account recovery
+
+Email authentication is implemented but disabled by default. Keep `EMAIL_AUTH_ENABLED=false` until a verified Resend sender and the public Kalma Capital web application are ready. With the feature off, sign-in and existing account behavior remain unchanged, and the backend does not send email.
+
+To enable it later, configure these backend environment variables in Render (never in a frontend or mobile environment):
+
+- `EMAIL_AUTH_ENABLED=true`
+- `RESEND_API_KEY`: Resend API key stored as a secret.
+- `RESEND_FROM_EMAIL`: sender address on a domain verified in Resend. Production rejects Resend's `onboarding@resend.dev` sender.
+- `EMAIL_ACTION_URL`: public HTTPS origin of the main web app, without a path, query, or trailing slash (for example `https://kalmacapital.com`).
+
+The web app handles `/verify-email`, `/reset-password`, and `/verify-email-change` action links. The main web, mobile app, and Kalma Connect can request verification, password recovery, and email changes through the shared backend. Action tokens are random, single-use, expire after one hour, and are stored only as SHA-256 hashes. Public verification and password-reset requests use generic responses to avoid disclosing whether an email belongs to an account.
+
+When enabled, users may still sign in, browse, and deposit before verification. Wallet withdrawals and linked-bank changes, Core savings actions, and Connect payout requests require a verified email. Resetting a password invalidates existing sessions; confirming an email change also signs the user out. Test first with a verified test sender and test account, and confirm the web action links work before enabling production use.

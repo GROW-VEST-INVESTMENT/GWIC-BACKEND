@@ -1,6 +1,7 @@
 const express = require('express');
 const requireAuth = require('../middleware/requireAuth');
 const requireTransactionAccess = require('../middleware/requireTransactionAccess');
+const requireVerifiedEmail = require('../middleware/requireVerifiedEmail');
 const validateBody = require('../middleware/validateBody');
 const {
   depositBody,
@@ -32,11 +33,11 @@ router.post('/deposits/verify', validateBody(
   verifyDepositBody,
   'Enter a valid payment reference.',
 ), verifyDeposit);
-router.post('/withdrawals/resolve', requireTransactionAccess, validateBody(
+router.post('/withdrawals/resolve', requireTransactionAccess, requireVerifiedEmail, validateBody(
   resolveWithdrawalBody,
   'Enter a valid Nigerian bank and 10-digit account number.',
 ), resolveWithdrawalAccount);
-router.post('/withdrawals', requireTransactionAccess, validateBody(
+router.post('/withdrawals', requireTransactionAccess, requireVerifiedEmail, validateBody(
   withdrawalBody,
   'Enter valid withdrawal details and confirm the request.',
 ), createWithdrawal);
