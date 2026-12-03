@@ -180,6 +180,7 @@ test('user detail returns read-only account, wallet, and activity data without p
         name: 'Unverified',
         verificationStatus: 'unverified',
         deposit: {
+          unlimited: true,
           perTransaction: 10000,
           perDay: 20000,
           perMonth: 50000,

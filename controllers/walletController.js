@@ -45,8 +45,10 @@ function makeTierLimitError(operation, tier, limitType, nextTier) {
 }
 
 async function assertTierLimit(user, operation, amountKobo, session, now = new Date()) {
-  const tiers = await getTierPolicy(session);
   const tierLevel = getTierLevel(user);
+  if (operation === 'deposit') return tierLevel;
+
+  const tiers = await getTierPolicy(session);
   const tier = tiers[tierLevel];
   const usage = await getTransactionUsage(user._id, operation, now, session);
   const violation = getLimitViolation(amountKobo, tier[operation], usage);
@@ -192,42 +194,12 @@ async function verifyAndCreditDeposit(transaction) {
         $set: {
           status: 'requires_approval',
           tierUsageAt: new Date(),
-          reviewReason: 'The associated customer account could not be loaded for tier validation.',
+          reviewReason: 'The associated customer account could not be loaded for deposit credit.',
         },
       },
     );
     return 'requires_approval';
   }
-  const tiers = await getTierPolicy();
-  const tierLevel = getTierLevel(user);
-  const tier = tiers[tierLevel];
-  const usage = await getTransactionUsage(
-    transaction.userId,
-    'deposit',
-    new Date(),
-    null,
-    transaction._id,
-  );
-  const violation = getLimitViolation(transaction.amountKobo, tier.deposit, usage);
-  if (violation) {
-    await WalletTransaction.updateOne(
-      { _id: transaction._id, status: 'pending' },
-      {
-        $set: {
-          status: 'requires_approval',
-          tierUsageAt: new Date(),
-          reviewReason: makeUpgradeMessage(
-            'deposit',
-            tier,
-            violation,
-            tiers.find((candidate) => candidate.level > tierLevel) || null,
-          ),
-        },
-      },
-    );
-    return 'requires_approval';
-  }
-
   await creditVerifiedDeposit(transaction);
   return 'successful';
 }
@@ -366,7 +338,7 @@ async function initializeDeposit(req, res, next) {
     || !Number.isSafeInteger(amountNaira * 100)
     || amountNaira * 100 < MINIMUM_KOBO
     || amountNaira * 100 > MAXIMUM_DEPOSIT_KOBO) {
-    return res.status(400).json({ message: 'Deposit between ₦100 and ₦1,000,000.' });
+    return res.status(400).json({ message: 'Deposit between ₦100 and ₦100,000,000.' });
   }
   if (!req.user.email) {
     return res.status(400).json({ message: 'Add an email address to your account before depositing.' });

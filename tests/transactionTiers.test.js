@@ -4,10 +4,11 @@ const {
   DEFAULT_TIERS,
   getLimitViolation,
   getTierLevel,
+  serializeTier,
   validateTierPolicy,
 } = require('../services/transactionTiers');
 
-test('default verification tiers use the agreed deposit and withdrawal limits', () => {
+test('default configuration preserves legacy deposit values and tiered withdrawal limits', () => {
   assert.deepEqual(DEFAULT_TIERS.map((tier) => ({
     level: tier.level,
     deposit: tier.deposit,
@@ -34,6 +35,12 @@ test('default verification tiers use the agreed deposit and withdrawal limits', 
       withdrawal: { perTransaction: 1000000, perDay: 2000000, perMonth: 10000000 },
     },
   ]);
+});
+
+test('serialized tiers explicitly mark deposits as unlimited while keeping withdrawal limits tiered', () => {
+  const tier = serializeTier(DEFAULT_TIERS[0]);
+  assert.equal(tier.deposit.unlimited, true);
+  assert.equal(tier.withdrawal.perTransaction, 0);
 });
 
 test('legacy approved users map to Tier 2 unless an admin explicitly assigned a tier', () => {

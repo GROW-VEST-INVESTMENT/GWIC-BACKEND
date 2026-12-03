@@ -84,6 +84,7 @@ function serializeTier(tier) {
     title: verification.title,
     requirements: verification.requirements,
     deposit: {
+      unlimited: true,
       perTransaction: tier.deposit.perTransaction,
       perDay: tier.deposit.perDay,
       perMonth: tier.deposit.perMonth,
@@ -197,7 +198,10 @@ async function getTierSummary(user, now = new Date()) {
     level,
     name: tier.name,
     verificationStatus: user.isKycVerified ? 'verified' : 'unverified',
-    deposit: serializeUsage(tier.deposit, depositUsage),
+    deposit: {
+      ...serializeUsage(tier.deposit, depositUsage),
+      unlimited: true,
+    },
     withdrawal: serializeUsage(tier.withdrawal, withdrawalUsage),
     nextTier: nextTier ? {
       level: nextTier.level,
